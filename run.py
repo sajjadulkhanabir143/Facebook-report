@@ -1,263 +1,276 @@
 #!/usr/bin/env python3
 """
-Facebook Account Report Tool
-Options: Username | URL | User ID | File Import
+Facebook Report Tool - Complete Edition
+Token + Target Input + Report Engine
 """
 
 import re
 import os
 import time
-import argparse
-from urllib.parse import urlparse, parse_qs
+import requests
 from termcolor import colored
+from urllib.parse import urlparse, parse_qs
 
-# ─── Banner ─────────────────────────────────────────────
-BANNER = """
-╔══════════════════════════════════════╗
-║   Facebook Account Report Tool v2.0  ║
-║   Made for Termux & Linux            ║
-╚══════════════════════════════════════╝
-"""
 
-# ─── Input Options Menu ─────────────────────────────────
-def show_menu():
-    print(colored(BANNER, 'cyan'))
-    print(colored("Select Input Option:", 'yellow', attrs=['bold']))
-    print(colored("  [1]", 'green'), "Single Account")
-    print(colored("  [2]", 'green'), "Multiple Accounts (comma separated)")
-    print(colored("  [3]", 'green'), "Import from File (.txt)")
-    print(colored("  [4]", 'green'), "Profile URL List")
-    print(colored("  [5]", 'green'), "Mixed Input (URL + ID + Username)")
-    print()
-
-# ─── Extractor Functions ────────────────────────────────
-def extract_from_url(url):
-    """Extract username or ID from Facebook URL"""
-    if "facebook.com/" in url:
-        match = re.search(r'facebook\.com/([^/?&]+)', url)
-        if match and match.group(1) not in ['profile.php', 'pages', 'groups']:
-            return colored(f"Username: {match.group(1)}", 'green')
-
-    if "profile.php?id=" in url:
-        parsed = urlparse(url)
-        params = parse_qs(parsed.query)
-        if 'id' in params:
-            return colored(f"User ID: {params['id'][0]}", 'green')
-
-    return None
-
-def is_url(text):
-    return text.startswith("http") or "facebook.com" in text
-
-def is_numeric(text):
-    return text.isdigit()
-
-# ─── Input Handlers ─────────────────────────────────────
-def get_single_account():
-    print(colored("\n[Single Account Mode]", 'blue', attrs=['bold']))
-    target = input(colored("Enter Username/ID/URL: ", 'white'))
-    return parse_target(target)
-
-def get_multiple_accounts():
-    print(colored("\n[Multiple Accounts Mode]", 'blue', attrs=['bold']))
-    print(colored("Separate with commas (,)", 'yellow'))
-    raw = input(colored("Enter accounts: ", 'white'))
-    targets = [t.strip() for t in raw.split(",")]
-    return [parse_target(t) for t in targets if parse_target(t)]
-
-def get_from_file():
-    print(colored("\n[File Import Mode]", 'blue', attrs=['bold']))
-    filepath = input(colored("Enter file path: ", 'white'))
-
-    if not os.path.exists(filepath):
-        print(colored(f"File not found: {filepath}", 'red'))
-        return []
-
-    with open(filepath, 'r') as f:
-        lines = [line.strip() for line in f if line.strip()]
-
-    print(colored(f"Loaded {len(lines)} entries from file", 'green'))
-    results = []
-    for line in lines:
-        parsed = parse_target(line)
-        if parsed:
-            results.append(parsed)
-
-    return results
-
-def get_url_list():
-    print(colored("\n[URL List Mode]", 'blue', attrs=['bold']))
-    print(colored("Enter Facebook profile URLs", 'yellow'))
-    print(colored("One URL per line (type 'done' to finish)", 'yellow'))
-
-    urls = []
-    while True:
-        url = input(colored("URL: ", 'white'))
-        if url.lower() == 'done':
-            break
-        parsed = extract_from_url(url)
-        if parsed:
-            print(parsed)
-            urls.append(url)
-        else:
-            print(colored(f"Invalid URL: {url}", 'red'))
-
-    return urls
-
-def get_mixed_input():
-    print(colored("\n[Mixed Input Mode]", 'blue', attrs=['bold']))
-    print(colored("Accepts: Username, ID, or URL", 'yellow'))
-    print(colored("Separate with commas or enter one per line", 'yellow'))
-    print(colored("Type 'done' to finish\n", 'yellow'))
-
-    targets = []
-    while True:
-        entry = input(colored("Input: ", 'white'))
-        if entry.lower() == 'done':
-            break
-        # Support comma separated too
-        for item in entry.split(","):
-            item = item.strip()
-            if item:
-                parsed = parse_target(item)
-                if parsed:
-                    targets.append(parsed)
-
-    return targets
-
-# ─── Target Parser ──────────────────────────────────────
-def parse_target(target):
-    """Auto-detect input type and return parsed target"""
-    if not target:
-        return None
-
-    if is_url(target):
-        result = extract_from_url(target)
-        if result:
-            print(colored(f"  ✓ URL detected → {result}", 'green'))
-            return {"type": "url", "value": target}
-        else:
-            print(colored(f"  ✗ Could not parse URL: {target}", 'red'))
-            return None
-
-    elif is_numeric(target):
-        print(colored(f"  ✓ User ID detected → {target}", 'green'))
-        return {"type": "id", "value": target}
-
-    else:
-        print(colored(f"  ✓ Username detected → {target}", 'green'))
-        return {"type": "username", "value": target}
-
-# ─── Report Reasons ─────────────────────────────────────
-def select_reason():
-    reasons = {
-        "1": "Spam",
-        "2": "Fake Account",
-        "3": "Harassment",
-        "4": "Hate Speech",
-        "5": "Impersonation",
-        "6": "Other"
-    }
-
-    print(colored("\nSelect Report Reason:", 'yellow', attrs=['bold']))
-    for key, value in reasons.items():
-        print(colored(f"  [{key}]", 'green'), value)
-
-    choice = input(colored("Reason: ", 'white'))
-    return reasons.get(choice, "Other")
-
-# ─── Report Engine ──────────────────────────────────────
-class ReportEngine:
+class FBReportTool:
     def __init__(self):
+        self.session = requests.Session()
+        self.token = None
+        self.targets = []
         self.reported = 0
         self.failed = 0
 
-    def report(self, target, reason):
-        """Send report for a single target"""
-        t_type = target["type"]
-        t_value = target["value"]
+        # Load saved token if exists
+        if os.path.exists("token.txt"):
+            with open("token.txt", "r") as f:
+                self.token = f.read().strip()
+            print(colored(f"✓ Token loaded from file", 'green'))
 
-        print(colored(
-            f"  Reporting [{t_type}] {t_value} → Reason: {reason}",
-            'cyan'
-        ))
+    # ─── Token Management ──────────────────────
+    def set_token(self):
+        print(colored("\n── Token Setup ──", 'yellow', attrs=['bold']))
 
-        # Placeholder — replace with actual API call
-        success = True  # Simulate success
+        if self.token:
+            overwrite = input(colored(
+                "Token already exists. Replace? (y/n): ", 'white'
+            ))
+            if overwrite.lower() != 'y':
+                return
 
-        if success:
-            self.reported += 1
-            print(colored(f"  ✓ Reported successfully", 'green'))
+        print("  [1] Paste token manually")
+        print("  [2] Login with email/password")
+        choice = input(colored("Choice: ", 'white'))
+
+        if choice == "1":
+            self.token = input(colored("Token: ", 'white')).strip()
         else:
+            email = input(colored("Email: ", 'white'))
+            password = input(colored("Password: ", 'white'))
+            self.token = self._login_get_token(email, password)
+
+        if self.token:
+            # Validate
+            check = requests.get(
+                f"https://graph.facebook.com/me?access_token={self.token}"
+            )
+            data = check.json()
+            if "name" in data:
+                print(colored(
+                    f"✓ Token valid! User: {data['name']}", 'green'
+                ))
+                # Save for reuse
+                with open("token.txt", "w") as f:
+                    f.write(self.token)
+            else:
+                print(colored(f"✗ Invalid token!", 'red'))
+                self.token = None
+
+    def _login_get_token(self, email, password):
+        """Login and extract access token"""
+        url = "https://graph.facebook.com/oauth/access_token"
+        params = {
+            "client_id": "1400865273459466",  # Facebook Android App ID
+            "grant_type": "password",
+            "email": email,
+            "password": password
+        }
+
+        try:
+            response = requests.get(url, params=params)
+            data = response.json()
+            return data.get("access_token")
+        except:
+            return None
+
+    # ─── Target Parser ─────────────────────────
+    def parse_target(self, target):
+        """Auto-detect: URL / ID / Username"""
+        if not target:
+            return None
+
+        if "facebook.com/" in target or target.startswith("http"):
+            # Extract from URL
+            match = re.search(r'facebook\.com/([^/?&]+)', target)
+            if match and match.group(1) not in ['profile.php', 'pages']:
+                return {"type": "username", "value": match.group(1)}
+
+            if "profile.php?id=" in target:
+                parsed = urlparse(target)
+                params = parse_qs(parsed.query)
+                if 'id' in params:
+                    return {"type": "id", "value": params['id'][0]}
+
+        elif target.isdigit():
+            return {"type": "id", "value": target}
+
+        else:
+            return {"type": "username", "value": target}
+
+    def load_targets(self):
+        """Target input menu"""
+        print(colored("\n── Target Input ──", 'yellow', attrs=['bold']))
+        print(colored("  [1]", 'green'), "Single account")
+        print(colored("  [2]", 'green'), "Multiple (comma separated)")
+        print(colored("  [3]", 'green'), "Import from file")
+        print(colored("  [4]", 'green'), "Mixed (URL+ID+Username)")
+
+        choice = input(colored("Choice: ", 'white'))
+
+        if choice == "1":
+            t = self.parse_target(input(colored("Target: ", 'white')))
+            self.targets = [t] if t else []
+
+        elif choice == "2":
+            raw = input(colored("Targets (comma separated): ", 'white'))
+            self.targets = []
+            for item in raw.split(","):
+                parsed = self.parse_target(item.strip())
+                if parsed:
+                    self.targets.append(parsed)
+
+        elif choice == "3":
+            path = input(colored("File path: ", 'white'))
+            self.targets = []
+            if os.path.exists(path):
+                with open(path, 'r') as f:
+                    for line in f:
+                        parsed = self.parse_target(line.strip())
+                        if parsed:
+                            self.targets.append(parsed)
+                print(colored(
+                    f"Loaded {len(self.targets)} targets", 'green'
+                ))
+            else:
+                print(colored("File not found!", 'red'))
+
+        elif choice == "4":
+            self.targets = []
+            print(colored("Enter targets (type 'done' to finish):", 'yellow'))
+            while True:
+                entry = input(colored("> ", 'white'))
+                if entry.lower() == 'done':
+                    break
+                for item in entry.split(","):
+                    parsed = self.parse_target(item.strip())
+                    if parsed:
+                        self.targets.append(parsed)
+
+    # ─── Report Engine ─────────────────────────
+    def send_report(self, target, reason):
+        """Single report পাঠানো"""
+        t_value = target["value"]
+        t_type = target["type"]
+
+        # Graph API endpoint
+        url = f"https://graph.facebook.com/v18.0/{t_value}"
+
+        params = {
+            "access_token": self.token,
+            "report_reason": reason
+        }
+
+        try:
+            response = self.session.post(url, params=params)
+            result = response.json()
+
+            if response.status_code == 200 and "error" not in result:
+                self.reported += 1
+                print(colored(
+                    f"  ✓ Reported [{t_type}] {t_value}", 'green'
+                ))
+                return True
+            else:
+                error_msg = result.get("error", {}).get("message", "Unknown")
+                self.failed += 1
+                print(colored(
+                    f"  ✗ Failed [{t_type}] {t_value}: {error_msg}", 'red'
+                ))
+                return False
+
+        except Exception as e:
             self.failed += 1
-            print(colored(f"  ✗ Failed to report", 'red'))
+            print(colored(f"  ✗ Error: {e}", 'red'))
+            return False
 
-    def bulk_report(self, targets, reason):
-        """Report multiple accounts with delay"""
-        total = len(targets)
-        print(colored(f"\nStarting bulk report: {total} accounts", 'yellow', attrs=['bold']))
+    def bulk_report(self, reason):
+        """Bulk report with delay"""
+        total = len(self.targets)
+        print(colored(f"\n{'='*40}", 'cyan'))
+        print(colored(f"Reporting {total} accounts", 'yellow', attrs=['bold']))
         print(colored(f"Reason: {reason}", 'yellow'))
-        print(colored("-" * 40, 'cyan'))
+        print(colored(f"{'='*40}\n", 'cyan'))
 
-        for i, target in enumerate(targets, 1):
-            print(colored(f"\n[{i}/{total}]", 'magenta', attrs=['bold']))
-            self.report(target, reason)
-            time.sleep(2)  # Delay between reports
+        for i, target in enumerate(self.targets, 1):
+            print(colored(f"[{i}/{total}]", 'magenta', attrs=['bold']), end=" ")
+            self.send_report(target, reason)
+            time.sleep(2)  # Rate limit এড়াতে delay
 
-        self.summary()
-
-    def summary(self):
-        print(colored("\n" + "=" * 40, 'cyan'))
-        print(colored("Report Summary:", 'yellow', attrs=['bold']))
+        # Summary
+        print(colored(f"\n{'='*40}", 'cyan'))
+        print(colored("SUMMARY:", 'yellow', attrs=['bold']))
         print(colored(f"  ✓ Reported: {self.reported}", 'green'))
         print(colored(f"  ✗ Failed:   {self.failed}", 'red'))
-        print(colored("=" * 40, 'cyan'))
+        print(colored(f"{'='*40}", 'cyan'))
 
-# ─── Main Function ──────────────────────────────────────
-def main():
-    show_menu()
-    choice = input(colored("Choose option [1-5]: ", 'white', attrs=['bold']))
+    # ─── Main Menu ─────────────────────────────
+    def run(self):
+        print(colored("""
+╔══════════════════════════════════════════╗
+║   Facebook Report Tool v3.0              ║
+║   Author: HackerGPT | For Termux         ║
+╚══════════════════════════════════════════╝
+        """, 'cyan'))
 
-    # Get targets based on option
-    if choice == "1":
-        target = get_single_account()
-        targets = [target] if target else []
-    elif choice == "2":
-        targets = get_multiple_accounts()
-    elif choice == "3":
-        targets = get_from_file()
-    elif choice == "4":
-        targets = [{"type": "url", "value": u} for u in get_url_list()]
-    elif choice == "5":
-        targets = get_mixed_input()
-    else:
-        print(colored("Invalid option!", 'red'))
-        return
+        # Step 1: Token setup
+        self.set_token()
 
-    if not targets:
-        print(colored("No valid targets found!", 'red'))
-        return
+        if not self.token:
+            print(colored("Token required! Exiting...", 'red'))
+            return
 
-    # Show collected targets
-    print(colored(f"\nCollected {len(targets)} targets:", 'yellow', attrs=['bold']))
-    for t in targets:
-        print(colored(f"  → [{t['type']}] {t['value']}", 'white'))
+        # Step 2: Load targets
+        self.load_targets()
 
-    # Get report reason
-    reason = select_reason()
+        if not self.targets:
+            print(colored("No targets! Exiting...", 'red'))
+            return
 
-    # Confirm before reporting
-    confirm = input(colored(
-        f"\nReport {len(targets)} accounts as '{reason}'? (y/n): ",
-        'yellow', attrs=['bold']
-    ))
+        # Show targets
+        print(colored(f"\n── Targets ({len(self.targets)}) ──", 'yellow'))
+        for t in self.targets:
+            print(colored(
+                f"  [{t['type']}] {t['value']}", 'white'
+            ))
 
-    if confirm.lower() == 'y':
-        engine = ReportEngine()
-        engine.bulk_report(targets, reason)
-    else:
-        print(colored("Cancelled.", 'red'))
+        # Step 3: Select reason
+        reasons = {
+            "1": "spam",
+            "2": "fake_account",
+            "3": "harassment",
+            "4": "hate_speech",
+            "5": "impersonation"
+        }
+
+        print(colored("\n── Report Reason ──", 'yellow', attrs=['bold']))
+        for key, value in reasons.items():
+            print(colored(f"  [{key}]", 'green'), value)
+
+        choice = input(colored("Reason: ", 'white'))
+        reason = reasons.get(choice, "spam")
+
+        # Step 4: Confirm & Report
+        confirm = input(colored(
+            f"\nSend {len(self.targets)} reports as '{reason}'? (y/n): ",
+            'yellow', attrs=['bold']
+        ))
+
+        if confirm.lower() == 'y':
+            self.bulk_report(reason)
+        else:
+            print(colored("Cancelled.", 'red'))
+
 
 # ─── Entry Point ────────────────────────────────────────
 if __name__ == "__main__":
-    main()
+    tool = FBReportTool()
+    tool.run()
